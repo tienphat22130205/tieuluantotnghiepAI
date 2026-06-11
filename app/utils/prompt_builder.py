@@ -30,8 +30,8 @@ def build_prompt(
     # === Tone mapping ===
     tone_instruction = {
         "fun": {
-            "vi": "Giọng văn vui vẻ, hài hước, có thể dùng emoji phù hợp. Tạo cảm giác tích cực, năng động",
-            "en": "Fun, humorous tone with appropriate emojis. Create a positive, energetic vibe",
+            "vi": "Giọng văn vui vẻ, hài hước, tự nhiên. Tạo cảm giác tích cực, năng động",
+            "en": "Fun, humorous tone. Create a positive, energetic vibe",
         },
         "chill": {
             "vi": "Giọng văn nhẹ nhàng, bình yên, thư giãn. Tạo cảm giác thoải mái, dễ chịu",
@@ -111,6 +111,7 @@ QUY TẮC BẮT BUỘC:
 4. {lang_instruction[lang]}
 5. {selected_tone[lang]}
 6. {selected_length[lang]}
+7. KHÔNG dùng emoji trong caption, hashtag, altText
 
 HASHTAG:
 {selected_hashtag[lang]}
@@ -141,6 +142,7 @@ MANDATORY RULES:
 4. {lang_instruction[lang]}
 5. {selected_tone[lang]}
 6. {selected_length[lang]}
+7. Do not use emojis in captions, hashtags, or altText
 
 HASHTAGS:
 {selected_hashtag[lang]}
@@ -204,6 +206,7 @@ QUY TẮC BẮT BUỘC:
 4. {lang_instruction[lang]}
 5. {selected_tone[lang]}
 6. {selected_length[lang]}
+7. KHÔNG dùng emoji trong caption, hashtag, altText
 
 HASHTAG:
 {selected_hashtag[lang]}
@@ -251,6 +254,7 @@ MANDATORY RULES:
 4. {lang_instruction[lang]}
 5. {selected_tone[lang]}
 6. {selected_length[lang]}
+7. Do not use emojis in captions, hashtags, or altText
 
 HASHTAGS:
 {selected_hashtag[lang]}
