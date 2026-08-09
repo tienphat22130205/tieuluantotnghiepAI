@@ -22,15 +22,10 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# CORS middleware - allow Node.js backend to call this service
+# CORS middleware - allow Node.js backend & frontend to call this service
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        settings.BACKEND_URL,
-        "http://localhost:3000",   # Frontend dev
-        "http://localhost:5000",   # Node.js backend
-        "http://localhost:5173",   # Vite dev server
-    ],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -71,10 +66,12 @@ async def startup_event():
 
 
 if __name__ == "__main__":
+    import os
+    port = int(os.environ.get("PORT", settings.PORT))
     uvicorn.run(
         "main:app",
-        host=settings.HOST,
-        port=settings.PORT,
-        reload=True,
+        host="0.0.0.0",
+        port=port,
+        reload=False,
         log_level="info",
     )
