@@ -357,16 +357,30 @@ class GeminiService:
         # Step 3: Build content list [prompt, image1, image2, ...]
         content_parts = [prompt] + images
 
-        # Step 4: Call Gemini API
+        # Step 4: Call Gemini API (in worker thread to avoid blocking FastAPI event loop)
         try:
-            response = self.model.generate_content(
-                content_parts,
-                generation_config=genai.types.GenerationConfig(
-                    response_mime_type="application/json",
-                    temperature=0.8,
-                    max_output_tokens=2048,
-                ),
-            )
+            try:
+                response = await asyncio.to_thread(
+                    self.model.generate_content,
+                    content_parts,
+                    generation_config=genai.types.GenerationConfig(
+                        response_mime_type="application/json",
+                        temperature=0.8,
+                        max_output_tokens=2048,
+                    ),
+                )
+            except Exception as primary_err:
+                logger.warn(f"Primary model ({settings.GEMINI_MODEL}) failed: {primary_err}. Retrying with gemini-2.0-flash...")
+                fallback_model = genai.GenerativeModel("gemini-2.0-flash")
+                response = await asyncio.to_thread(
+                    fallback_model.generate_content,
+                    content_parts,
+                    generation_config=genai.types.GenerationConfig(
+                        response_mime_type="application/json",
+                        temperature=0.8,
+                        max_output_tokens=2048,
+                    ),
+                )
 
             if not response.text:
                 # Check for safety blocks
