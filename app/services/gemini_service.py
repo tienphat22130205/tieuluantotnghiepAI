@@ -9,8 +9,14 @@ from PIL import Image
 import google.generativeai as genai
 
 from app.config import settings
-from app.utils.prompt_builder import build_prompt
+from app.prompts import (
+    build_generation_prompt as build_prompt,
+    build_moderation_prompt,
+    build_search_prompt,
+)
 from app.schemas.generate import GenerateContentData, ImageAnalysis
+from app.schemas.moderation import ModerationData
+from app.schemas.search import AISearchData
 
 logger = logging.getLogger(__name__)
 
@@ -419,6 +425,242 @@ class GeminiService:
 
         # Step 5: Parse response
         return self._parse_gemini_response(response.text, num_captions, is_multi_image)
+
+    def _check_fast_local_toxic(self, text: str) -> ModerationData | None:
+        """Instant tier-1 regex filter for common Vietnamese toxic slurs."""
+        if not text:
+            return None
+        import re
+        text_lower = text.lower()
+
+        toxic_patterns = [
+            (r'\b(ngu|ngu ngoc|ngu xuẩn|ngu dốt|ngu lồn|ngu loz|ngu vcl|ngu vc|ngu quá v|ngu vl|óc chó|oc cho|não tàn|nao tan|não phẳng)\b', 'miệt thị trí tuệ'),
+            (r'\b(đm|đmm|dmm|đcm|vcl|vcc|đéo|mẹ mày|bố mày|cút đi|cút mẹ mày)\b', 'chửi thề, lăng mạ'),
+            (r'\b(chó đẻ|thằng rác|con rác|rác rưởi|mặt lợn|súc vật|súc sinh|chết tiệt)\b', 'xúc phạm nhân phẩm'),
+        ]
+
+        found_words = []
+        reasons = []
+
+        for pattern, label in toxic_patterns:
+            matches = re.findall(pattern, text_lower)
+            if matches:
+                for m in matches:
+                    word = m if isinstance(m, str) else m[0]
+                    found_words.append(word.strip())
+                reasons.append(f"Chứa từ ngữ {label}")
+
+        if found_words:
+            unique_words = list(set(found_words))
+            return ModerationData(
+                isAppropriate=False,
+                decision="REJECTED",
+                safetyScore=0.1,
+                violationCategories=["TOXIC_LANGUAGE", "HARASSMENT"],
+                toxicKeywordsFound=unique_words,
+                reasons=reasons or ["Nội dung chứa từ ngữ xúc phạm, miệt thị không phù hợp."],
+                suggestedAction="BLOCK",
+                userFriendlyMessage=f"Nội dung chứa từ ngữ chưa phù hợp ({', '.join(unique_words)}). Vui lòng sử dụng ngôn từ văn minh và lịch sự hơn.",
+            )
+        return None
+
+    def _parse_moderation_response(self, raw_text: str) -> ModerationData:
+        """Parse JSON response from Gemini for content moderation."""
+        text = raw_text.strip()
+        if text.startswith("```json"):
+            text = text[7:]
+        elif text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+
+        try:
+            data = json.loads(text)
+            return ModerationData(
+                isAppropriate=bool(data.get("isAppropriate", True)),
+                decision=str(data.get("decision", "APPROVED")),
+                safetyScore=float(data.get("safetyScore", 1.0)),
+                violationCategories=list(data.get("violationCategories", [])),
+                toxicKeywordsFound=list(data.get("toxicKeywordsFound", [])),
+                reasons=list(data.get("reasons", [])),
+                suggestedAction=str(data.get("suggestedAction", "ALLOW")),
+                userFriendlyMessage=str(data.get("userFriendlyMessage", "")),
+            )
+        except Exception as e:
+            logger.error(f"Failed to parse Moderation JSON: {raw_text[:500]}")
+            # If text indicates rejection or toxic words, don't allow
+            if '"REJECTED"' in raw_text or '"isAppropriate": false' in raw_text or '"TOXIC_LANGUAGE"' in raw_text:
+                return ModerationData(
+                    isAppropriate=False,
+                    decision="REJECTED",
+                    safetyScore=0.15,
+                    violationCategories=["TOXIC_LANGUAGE"],
+                    toxicKeywordsFound=[],
+                    reasons=["Nội dung có dấu hiệu vi phạm tiêu chuẩn cộng đồng."],
+                    suggestedAction="BLOCK",
+                    userFriendlyMessage="Nội dung chứa từ ngữ chưa phù hợp với tiêu chuẩn cộng đồng. Vui lòng điều chỉnh lại.",
+                )
+
+            return ModerationData(
+                isAppropriate=True,
+                decision="APPROVED",
+                safetyScore=1.0,
+                violationCategories=[],
+                toxicKeywordsFound=[],
+                reasons=[],
+                suggestedAction="ALLOW",
+                userFriendlyMessage="",
+            )
+
+    async def moderate_content(
+        self,
+        text: str = "",
+        images: list[Image.Image] | None = None,
+    ) -> ModerationData:
+        """
+        Evaluate text and optional images for toxicity, hate speech, spam, scam, sexual, violence, or illegal goods.
+        Uses 2-tier check: Fast Local Filter + Gemini Multi-Modal AI.
+        """
+        # Tier 1: Instant local regex check
+        local_check = self._check_fast_local_toxic(text)
+        if local_check is not None:
+            logger.info(f"Tier-1 Fast Filter matched toxic keywords: {local_check.toxicKeywordsFound}")
+            return local_check
+
+        # Tier 2: Gemini Multi-Modal AI
+        system_instruction = build_moderation_prompt()
+
+        content_parts = [system_instruction]
+        if text:
+            content_parts.append(f"Nội dung văn bản cần kiểm duyệt: \"{text}\"")
+        if images:
+            content_parts.extend(images)
+
+        # Try primary model then fallback models if rate-limited
+        models_to_try = [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+        seen_models = set()
+
+        for model_name in models_to_try:
+            if not model_name or model_name in seen_models:
+                continue
+            seen_models.add(model_name)
+
+            try:
+                loop = asyncio.get_event_loop()
+                cur_model = genai.GenerativeModel(model_name)
+                response = await loop.run_in_executor(
+                    None,
+                    lambda: cur_model.generate_content(
+                        content_parts,
+                        generation_config=genai.types.GenerationConfig(
+                            response_mime_type="application/json",
+                            temperature=0.1,
+                            max_output_tokens=1024,
+                        ),
+                    ),
+                )
+                if response.text:
+                    logger.info(f"Moderation ({model_name}) raw response: {response.text[:200]}...")
+                    return self._parse_moderation_response(response.text)
+            except Exception as e:
+                logger.warning(f"Moderation with {model_name} failed: {str(e)[:150]}. Trying fallback...")
+                continue
+
+        # If all models exhausted, return approved or safe default
+        return ModerationData(
+            isAppropriate=True,
+            decision="APPROVED",
+            safetyScore=1.0,
+            violationCategories=[],
+            toxicKeywordsFound=[],
+            reasons=[],
+            suggestedAction="ALLOW",
+            userFriendlyMessage="",
+        )
+
+    async def analyze_and_rank_search(
+        self,
+        query: str,
+        posts: list,
+        lang: str = "vi",
+    ) -> AISearchData:
+        """
+        Analyze social posts with respect to user search query,
+        generate an AI Overview summary with key insights, rank posts semantically,
+        and provide suggested search keywords.
+        """
+        system_instruction, user_content = build_search_prompt(query, posts, lang)
+
+        # Download candidate post images (up to 6 images for fast multimodal analysis)
+        image_parts = []
+        image_tasks = []
+        task_post_ids = []
+
+        for p in posts[:12]:
+            p_id = getattr(p, "id", None) or (p.get("id") if isinstance(p, dict) else "")
+            p_imgs = getattr(p, "images", None) or (p.get("images") if isinstance(p, dict) else [])
+            if p_id and p_imgs and len(p_imgs) > 0 and p_imgs[0]:
+                first_img_url = p_imgs[0]
+                image_tasks.append(self.download_image(first_img_url))
+                task_post_ids.append(p_id)
+                if len(image_tasks) >= 6:
+                    break
+
+        if image_tasks:
+            try:
+                downloaded_images = await asyncio.gather(*image_tasks, return_exceptions=True)
+                for post_id, img_res in zip(task_post_ids, downloaded_images):
+                    if isinstance(img_res, Image.Image):
+                        image_parts.append(f"Hình ảnh thực tế đính kèm của bài viết [ID: {post_id}]:")
+                        image_parts.append(img_res)
+            except Exception as img_err:
+                logger.warning(f"Failed to gather candidate search images: {img_err}")
+
+        content_parts = [system_instruction, user_content] + image_parts
+
+        models_to_try = [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+        seen_models = set()
+
+        for model_name in models_to_try:
+            if not model_name or model_name in seen_models:
+                continue
+            seen_models.add(model_name)
+
+            try:
+                loop = asyncio.get_event_loop()
+                cur_model = genai.GenerativeModel(model_name)
+                response = await loop.run_in_executor(
+                    None,
+                    lambda: cur_model.generate_content(
+                        content_parts,
+                        generation_config=genai.types.GenerationConfig(
+                            response_mime_type="application/json",
+                            temperature=0.2,
+                            max_output_tokens=1024,
+                        ),
+                    ),
+                )
+
+                if response.text:
+                    parsed = json.loads(response.text)
+                    return AISearchData(
+                        overview=parsed.get("overview", f"Tổng hợp kết quả tìm kiếm cho '{query}'."),
+                        key_insights=parsed.get("key_insights", []),
+                        suggested_keywords=parsed.get("suggested_keywords", []),
+                        ranked_post_ids=parsed.get("ranked_post_ids", []),
+                    )
+            except Exception as e:
+                logger.warning(f"AI Search with {model_name} failed: {str(e)[:150]}. Trying fallback...")
+                continue
+
+        # Fallback if AI models unavailable
+        return AISearchData(
+            overview=f"Không tìm thấy bài viết liên quan trực tiếp đến '{query}'.",
+            key_insights=[],
+            suggested_keywords=[query, f"{query} mới nhất", f"thảo luận {query}"],
+            ranked_post_ids=[],
+        )
 
 
 # Singleton instance

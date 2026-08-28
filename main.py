@@ -5,6 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.routes.generate import router as generate_router
+from app.routes.moderate import router as moderate_router
+from app.routes.search import router as search_router
 
 # Configure logging
 logging.basicConfig(
@@ -33,6 +35,8 @@ app.add_middleware(
 
 # Include routes
 app.include_router(generate_router)
+app.include_router(moderate_router)
+app.include_router(search_router)
 
 
 @app.get("/health", tags=["Health"])
@@ -72,6 +76,6 @@ if __name__ == "__main__":
         "main:app",
         host="0.0.0.0",
         port=port,
-        reload=False,
+        reload=True,
         log_level="info",
     )
