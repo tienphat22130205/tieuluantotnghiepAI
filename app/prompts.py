@@ -263,7 +263,7 @@ def build_search_prompt(query: str, posts: List[Any], lang: str = "vi") -> tuple
         f"   * QUAN TRỌNG VỀ ĐA NGÔN NGỮ & ĐỒNG NGHĨA: Hỗ trợ tìm kiếm ngữ nghĩa xuyên ngôn ngữ (Tiếng Việt <-> Tiếng Anh) và từ đồng nghĩa (VD: 'tốt nghiệp' <-> 'graduation').\n"
         f"   * Chỉ đưa vào 'ranked_post_ids' những bài viết THỰC SỰ CÓ LIÊN QUAN về mặt nội dung hoặc hình ảnh (loại bỏ hoàn toàn bài viết không liên quan).\n"
         f"4. suggested_keywords: 3-5 từ khóa tìm kiếm liên quan gợi ý cho người dùng.\n\n"
-        f"BẮT BUỘC trả về đúng định dạng JSON như sau:\n"
+        f"BẮT BUỘC trả về đúng định dạng JSON chuẩn (chuỗi overview viết liền trên 1 dòng hoặc dùng \\n thoát ký tự, không gõ phím Enter xuống dòng bên trong giá trị chuỗi):\n"
         "{\n"
         '  "overview": "Đoạn tóm tắt tổng quan thông minh...",\n'
         '  "key_insights": ["Ý chính 1", "Ý chính 2", "Ý chính 3"],\n'

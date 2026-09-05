@@ -376,8 +376,8 @@ class GeminiService:
                     ),
                 )
             except Exception as primary_err:
-                logger.warn(f"Primary model ({settings.GEMINI_MODEL}) failed: {primary_err}. Retrying with gemini-2.0-flash...")
-                fallback_model = genai.GenerativeModel("gemini-2.0-flash")
+                logger.warning(f"Primary model ({settings.GEMINI_MODEL}) failed: {primary_err}. Retrying with gemini-3.6-flash...")
+                fallback_model = genai.GenerativeModel("gemini-3.6-flash")
                 response = await asyncio.to_thread(
                     fallback_model.generate_content,
                     content_parts,
@@ -619,7 +619,7 @@ class GeminiService:
 
         content_parts = [system_instruction, user_content] + image_parts
 
-        models_to_try = [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+        models_to_try = [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-3.6-flash", "gemini-flash-latest", "gemini-2.5-pro"]
         seen_models = set()
 
         for model_name in models_to_try:
@@ -637,13 +637,13 @@ class GeminiService:
                         generation_config=genai.types.GenerationConfig(
                             response_mime_type="application/json",
                             temperature=0.2,
-                            max_output_tokens=1024,
+                            max_output_tokens=4096,
                         ),
                     ),
                 )
 
                 if response.text:
-                    parsed = json.loads(response.text)
+                    parsed = self._clean_and_parse_search_json(response.text)
                     return AISearchData(
                         overview=parsed.get("overview", f"Tổng hợp kết quả tìm kiếm cho '{query}'."),
                         key_insights=parsed.get("key_insights", []),
@@ -661,6 +661,54 @@ class GeminiService:
             suggested_keywords=[query, f"{query} mới nhất", f"thảo luận {query}"],
             ranked_post_ids=[],
         )
+
+    def _clean_and_parse_search_json(self, raw_text: str) -> dict:
+        """Robust parser for AI Search JSON response, handling markdown fences, raw newlines and truncation."""
+        import re
+        text = (raw_text or "").strip()
+        if text.startswith("```json"):
+            text = text[7:]
+        elif text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+
+        # 1. Standard strict=False
+        try:
+            return json.loads(text, strict=False)
+        except Exception:
+            pass
+
+        # 2. Extract JSON object between outer braces
+        first_brace = text.find("{")
+        last_brace = text.rfind("}")
+        if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+            sub = text[first_brace:last_brace + 1]
+            try:
+                return json.loads(sub, strict=False)
+            except Exception:
+                pass
+
+        # 3. Regex fallback
+        overview_match = re.search(r'"overview"\s*:\s*"(.*?)(?:(?<!\\)"|\n\s*"key_insights")', text, re.DOTALL)
+        insights_match = re.search(r'"key_insights"\s*:\s*\[(.*?)\]', text, re.DOTALL)
+        keywords_match = re.search(r'"suggested_keywords"\s*:\s*\[(.*?)\]', text, re.DOTALL)
+        ranked_match = re.search(r'"ranked_post_ids"\s*:\s*\[(.*?)\]', text, re.DOTALL)
+
+        overview = overview_match.group(1).replace('\\"', '"').replace('\n', ' ').strip() if overview_match else ""
+
+        def parse_str_list(match_str):
+            if not match_str:
+                return []
+            return [m.strip().strip('"\'') for m in re.findall(r'"([^"]*)"', match_str)]
+
+        return {
+            "overview": overview,
+            "key_insights": parse_str_list(insights_match.group(1) if insights_match else ""),
+            "suggested_keywords": parse_str_list(keywords_match.group(1) if keywords_match else ""),
+            "ranked_post_ids": parse_str_list(ranked_match.group(1) if ranked_match else ""),
+        }
 
 
 # Singleton instance
