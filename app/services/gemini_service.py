@@ -372,7 +372,7 @@ class GeminiService:
                     generation_config=genai.types.GenerationConfig(
                         response_mime_type="application/json",
                         temperature=0.8,
-                        max_output_tokens=2048,
+                        max_output_tokens=4096,
                     ),
                 )
             except Exception as primary_err:
@@ -384,7 +384,7 @@ class GeminiService:
                     generation_config=genai.types.GenerationConfig(
                         response_mime_type="application/json",
                         temperature=0.8,
-                        max_output_tokens=2048,
+                        max_output_tokens=4096,
                     ),
                 )
 
