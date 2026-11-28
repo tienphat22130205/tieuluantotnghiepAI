@@ -44,7 +44,48 @@ class GeminiService:
 
         logger.info(f"GeminiService initialized with model: {settings.GEMINI_MODEL}")
 
-    async def download_image(self, image_url: str) -> Image.Image:
+    def _get_candidate_models(self, preferred: list[str] | None = None) -> list[str]:
+        """Return deduplicated list of valid Gemini models to try."""
+        candidates = preferred or [
+            settings.GEMINI_MODEL,
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+        ]
+        unique: list[str] = []
+        for model_name in candidates:
+            if model_name and model_name not in unique:
+                unique.append(model_name)
+        return unique
+
+    async def _call_gemini_json(
+        self,
+        model_name: str,
+        content_parts: list,
+        temperature: float,
+        max_output_tokens: int,
+        timeout_seconds: int,
+    ):
+        """Invoke Gemini generate_content in a worker thread with an explicit timeout."""
+        cur_model = genai.GenerativeModel(model_name)
+
+        def _invoke():
+            return cur_model.generate_content(
+                content_parts,
+                generation_config=genai.types.GenerationConfig(
+                    response_mime_type="application/json",
+                    temperature=temperature,
+                    max_output_tokens=max_output_tokens,
+                ),
+                request_options={"timeout": timeout_seconds},
+            )
+
+        return await asyncio.wait_for(
+            asyncio.to_thread(_invoke),
+            timeout=timeout_seconds + 2,
+        )
+
+    async def download_image(self, image_url: str, timeout_seconds: float = 10.0) -> Image.Image:
         """
         Download image from URL and return as PIL Image.
 
@@ -59,7 +100,7 @@ class GeminiService:
         """
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0),
+                timeout=httpx.Timeout(timeout_seconds),
                 follow_redirects=True,
             ) as client:
                 response = await client.get(image_url)
@@ -363,34 +404,34 @@ class GeminiService:
         # Step 3: Build content list [prompt, image1, image2, ...]
         content_parts = [prompt] + images
 
-        # Step 4: Call Gemini API (in worker thread to avoid blocking FastAPI event loop)
-        try:
-            try:
-                response = await asyncio.to_thread(
-                    self.model.generate_content,
-                    content_parts,
-                    generation_config=genai.types.GenerationConfig(
-                        response_mime_type="application/json",
-                        temperature=0.8,
-                        max_output_tokens=4096,
-                    ),
-                )
-            except Exception as primary_err:
-                logger.warning(f"Primary model ({settings.GEMINI_MODEL}) failed: {primary_err}. Retrying with gemini-3.6-flash...")
-                fallback_model = genai.GenerativeModel("gemini-3.6-flash")
-                response = await asyncio.to_thread(
-                    fallback_model.generate_content,
-                    content_parts,
-                    generation_config=genai.types.GenerationConfig(
-                        response_mime_type="application/json",
-                        temperature=0.8,
-                        max_output_tokens=4096,
-                    ),
-                )
+        # Step 4: Call Gemini API with valid fallback models and explicit timeout
+        models_to_try = self._get_candidate_models()[:3]
+        last_error: Exception | None = None
+        response = None
 
-            if not response.text:
+        try:
+            for idx, model_name in enumerate(models_to_try):
+                try:
+                    response = await self._call_gemini_json(
+                        model_name=model_name,
+                        content_parts=content_parts,
+                        temperature=0.8,
+                        max_output_tokens=4096,
+                        timeout_seconds=self.timeout,
+                    )
+                    break
+                except Exception as model_err:
+                    last_error = model_err
+                    if idx < len(models_to_try) - 1:
+                        logger.warning(
+                            f"Model ({model_name}) failed: {model_err}. Retrying with {models_to_try[idx + 1]}..."
+                        )
+                    else:
+                        raise
+
+            if not response or not response.text:
                 # Check for safety blocks
-                if response.prompt_feedback and response.prompt_feedback.block_reason:
+                if response and response.prompt_feedback and response.prompt_feedback.block_reason:
                     raise GeminiServiceError(
                         code="CONTENT_MODERATION",
                         message="Hình ảnh bị từ chối do vi phạm chính sách nội dung",
@@ -404,10 +445,16 @@ class GeminiService:
 
         except GeminiServiceError:
             raise
+        except asyncio.TimeoutError as e:
+            logger.error(f"Gemini API timed out after {self.timeout}s: {last_error or e}")
+            raise GeminiServiceError(
+                code="TIMEOUT",
+                message="AI service timed out. Please try again.",
+            )
         except Exception as e:
             error_msg = str(e).lower()
             logger.error(f"Raw Gemini API error: {str(e)}", exc_info=True)
-            
+
             if "timeout" in error_msg or "deadline" in error_msg:
                 raise GeminiServiceError(
                     code="TIMEOUT",
@@ -537,28 +584,19 @@ class GeminiService:
         if images:
             content_parts.extend(images)
 
-        # Try primary model then fallback models if rate-limited
-        models_to_try = [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.5-flash-lite"]
-        seen_models = set()
+        # Try primary model then fast valid fallback models if rate-limited or timed out
+        models_to_try = self._get_candidate_models(
+            [settings.GEMINI_MODEL, "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
+        )
 
         for model_name in models_to_try:
-            if not model_name or model_name in seen_models:
-                continue
-            seen_models.add(model_name)
-
             try:
-                loop = asyncio.get_event_loop()
-                cur_model = genai.GenerativeModel(model_name)
-                response = await loop.run_in_executor(
-                    None,
-                    lambda: cur_model.generate_content(
-                        content_parts,
-                        generation_config=genai.types.GenerationConfig(
-                            response_mime_type="application/json",
-                            temperature=0.1,
-                            max_output_tokens=1024,
-                        ),
-                    ),
+                response = await self._call_gemini_json(
+                    model_name=model_name,
+                    content_parts=content_parts,
+                    temperature=0.1,
+                    max_output_tokens=1024,
+                    timeout_seconds=12,
                 )
                 if response.text:
                     logger.info(f"Moderation ({model_name}) raw response: {response.text[:200]}...")
@@ -592,7 +630,7 @@ class GeminiService:
         """
         system_instruction, user_content = build_search_prompt(query, posts, lang)
 
-        # Download candidate post images (up to 6 images for fast multimodal analysis)
+        # Download up to 3 candidate post images with short timeout to keep AI Search fast
         image_parts = []
         image_tasks = []
         task_post_ids = []
@@ -602,14 +640,17 @@ class GeminiService:
             p_imgs = getattr(p, "images", None) or (p.get("images") if isinstance(p, dict) else [])
             if p_id and p_imgs and len(p_imgs) > 0 and p_imgs[0]:
                 first_img_url = p_imgs[0]
-                image_tasks.append(self.download_image(first_img_url))
+                image_tasks.append(self.download_image(first_img_url, timeout_seconds=4.0))
                 task_post_ids.append(p_id)
-                if len(image_tasks) >= 6:
+                if len(image_tasks) >= 3:
                     break
 
         if image_tasks:
             try:
-                downloaded_images = await asyncio.gather(*image_tasks, return_exceptions=True)
+                downloaded_images = await asyncio.wait_for(
+                    asyncio.gather(*image_tasks, return_exceptions=True),
+                    timeout=6.0,
+                )
                 for post_id, img_res in zip(task_post_ids, downloaded_images):
                     if isinstance(img_res, Image.Image):
                         image_parts.append(f"Hình ảnh thực tế đính kèm của bài viết [ID: {post_id}]:")
@@ -619,27 +660,18 @@ class GeminiService:
 
         content_parts = [system_instruction, user_content] + image_parts
 
-        models_to_try = [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-3.6-flash", "gemini-flash-latest", "gemini-2.5-pro"]
-        seen_models = set()
+        models_to_try = self._get_candidate_models(
+            [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+        )[:3]
 
         for model_name in models_to_try:
-            if not model_name or model_name in seen_models:
-                continue
-            seen_models.add(model_name)
-
             try:
-                loop = asyncio.get_event_loop()
-                cur_model = genai.GenerativeModel(model_name)
-                response = await loop.run_in_executor(
-                    None,
-                    lambda: cur_model.generate_content(
-                        content_parts,
-                        generation_config=genai.types.GenerationConfig(
-                            response_mime_type="application/json",
-                            temperature=0.2,
-                            max_output_tokens=4096,
-                        ),
-                    ),
+                response = await self._call_gemini_json(
+                    model_name=model_name,
+                    content_parts=content_parts,
+                    temperature=0.2,
+                    max_output_tokens=2048,
+                    timeout_seconds=18,
                 )
 
                 if response.text:

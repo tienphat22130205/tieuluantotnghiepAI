@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import APIRouter, File, Form, UploadFile
+from fastapi.responses import JSONResponse
 
 from app.schemas.generate import (
     GenerateContentRequest,
@@ -79,19 +80,25 @@ async def generate_content(request: GenerateContentRequest):
         }
         status_code = status_map.get(e.code, 500)
 
-        return GenerateContentResponse(
-            success=False,
-            error=ErrorDetail(code=e.code, message=e.message),
+        return JSONResponse(
+            status_code=status_code,
+            content=GenerateContentResponse(
+                success=False,
+                error=ErrorDetail(code=e.code, message=e.message),
+            ).model_dump(),
         )
 
     except Exception as e:
         logger.error(f"Unexpected error: {str(e)}", exc_info=True)
-        return GenerateContentResponse(
-            success=False,
-            error=ErrorDetail(
-                code="INTERNAL_ERROR",
-                message="An unexpected error occurred",
-            ),
+        return JSONResponse(
+            status_code=500,
+            content=GenerateContentResponse(
+                success=False,
+                error=ErrorDetail(
+                    code="INTERNAL_ERROR",
+                    message="An unexpected error occurred",
+                ),
+            ).model_dump(),
         )
 
 
@@ -157,17 +164,23 @@ async def generate_content_upload(
         status_code = status_map.get(e.code, 500)
         logger.info(f"Upload endpoint mapped error to status: {status_code}")
 
-        return GenerateContentResponse(
-            success=False,
-            error=ErrorDetail(code=e.code, message=e.message),
+        return JSONResponse(
+            status_code=status_code,
+            content=GenerateContentResponse(
+                success=False,
+                error=ErrorDetail(code=e.code, message=e.message),
+            ).model_dump(),
         )
 
     except Exception as e:
         logger.error(f"Unexpected error: {str(e)}", exc_info=True)
-        return GenerateContentResponse(
-            success=False,
-            error=ErrorDetail(
-                code="INTERNAL_ERROR",
-                message="An unexpected error occurred",
-            ),
+        return JSONResponse(
+            status_code=500,
+            content=GenerateContentResponse(
+                success=False,
+                error=ErrorDetail(
+                    code="INTERNAL_ERROR",
+                    message="An unexpected error occurred",
+                ),
+            ).model_dump(),
         )
