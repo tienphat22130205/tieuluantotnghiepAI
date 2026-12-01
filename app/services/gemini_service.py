@@ -48,9 +48,11 @@ class GeminiService:
         """Return deduplicated list of valid Gemini models to try."""
         candidates = preferred or [
             settings.GEMINI_MODEL,
+            "gemini-3.7-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
             "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
         ]
         unique: list[str] = []
         for model_name in candidates:
@@ -405,7 +407,7 @@ class GeminiService:
         content_parts = [prompt] + images
 
         # Step 4: Call Gemini API with valid fallback models and explicit timeout
-        models_to_try = self._get_candidate_models()[:3]
+        models_to_try = self._get_candidate_models()[:4]
         last_error: Exception | None = None
         response = None
 
@@ -586,7 +588,13 @@ class GeminiService:
 
         # Try primary model then fast valid fallback models if rate-limited or timed out
         models_to_try = self._get_candidate_models(
-            [settings.GEMINI_MODEL, "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
+            [
+                settings.GEMINI_MODEL,
+                "gemini-3.5-flash-lite",
+                "gemini-3.6-flash",
+                "gemini-3.7-flash",
+                "gemini-flash-lite-latest",
+            ]
         )
 
         for model_name in models_to_try:
@@ -661,8 +669,14 @@ class GeminiService:
         content_parts = [system_instruction, user_content] + image_parts
 
         models_to_try = self._get_candidate_models(
-            [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
-        )[:3]
+            [
+                settings.GEMINI_MODEL,
+                "gemini-3.7-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-flash-lite-latest",
+            ]
+        )[:4]
 
         for model_name in models_to_try:
             try:

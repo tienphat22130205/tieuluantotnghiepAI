@@ -13,7 +13,7 @@ class Settings:
 
     # Gemini API
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
 
     # Backend
     BACKEND_URL: str = os.getenv("BACKEND_URL", "http://localhost:5000")
