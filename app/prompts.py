@@ -205,9 +205,10 @@ def build_moderation_prompt() -> str:
         "6. VIOLENCE: Kích động bạo lực, đe dọa đánh giết, máu me kinh dị, cổ vũ tự tử/tự hại.\n"
         "7. ILLEGAL_GOODS: Mua bán chất cấm, vũ khí, pháo nổ, hàng cấm.\n\n"
         "Quy tắc phân loại quyết định (decision):\n"
-        "- 'REJECTED': Có từ ngữ toxic, xúc phạm thô tục, chửi bới, thù ghét, lừa đảo, khiêu dâm, bạo lực (safetyScore < 0.50).\n"
-        "- 'FLAGGED_FOR_REVIEW': Có yếu tố tranh cãi gay gắt, từ ngữ hơi thô tục nhưng chưa đến mức nghiêm trọng (safetyScore 0.50 - 0.79).\n"
-        "- 'APPROVED': Nội dung văn minh, lịch sự, tích cực (safetyScore >= 0.80).\n\n"
+        "- 'REJECTED': Có từ ngữ toxic nặng, chửi thề thô tục, lăng mạ, thù ghét, lừa đảo/scam, khiêu dâm, bạo lực (safetyScore < 0.50).\n"
+        "- 'FLAGGED_FOR_REVIEW': Có yếu tố tranh cãi gay gắt, mỉa mai, công kích nhẹ, từ ngữ hơi thô/khó chịu hoặc nghi ngờ spam chưa rõ ràng (safetyScore 0.50 - 0.79).\n"
+        "  Ví dụ FLAGGED_FOR_REVIEW (safetyScore ~0.60 - 0.72): 'Bài viết nhảm nhí thật sự, đọc mà thấy bực mình', 'Cứ thích thể hiện ta đây tài giỏi nhưng thực chất chẳng ra gì', 'Bán hàng kiểu gì mà chát chúa quá vậy, coi chừng bị bóc phốt'.\n"
+        "- 'APPROVED': Nội dung văn minh, lịch sự, góp ý bình thường, tích cực (safetyScore >= 0.80).\n\n"
         "Yêu cầu trả về DUY NHẤT một chuỗi JSON thuần:\n"
         "{\n"
         '  "isAppropriate": boolean,\n'
